@@ -1,0 +1,20 @@
+# Python bytecode and virtual environments
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+*.egg-info/
+dist/
+build/
+
+# Local environment secrets (unused in offline default)
+.env
+.env.*
+
+# macOS metadata
+.DS_Store
+
+# Generated eval report can be regenerated via `make eval`
+# (kept untracked or explicitly updated when verifying)
