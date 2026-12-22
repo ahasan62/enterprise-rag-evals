@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "enterprise-rag-evals"
+version = "0.1.0"
+description = "Permission-safe enterprise RAG pipeline with citations and offline evaluation suite."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=7.0",
+]
+
+[project.scripts]
+northwind-rag = "enterprise_rag.cli:main"
+
+[tool.setuptools]
+packages = ["enterprise_rag", "evals"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
