@@ -1,0 +1,53 @@
+{
+  "users": [
+    {
+      "user_id": "maya_guest",
+      "name": "Maya Lin",
+      "role": "External Shipper Guest",
+      "allowed_access_levels": [
+        "public"
+      ]
+    },
+    {
+      "user_id": "alex_newhire",
+      "name": "Alex Rivera",
+      "role": "New Hire (Operations Coordinator)",
+      "allowed_access_levels": [
+        "public",
+        "employee"
+      ]
+    },
+    {
+      "user_id": "priya_engineer",
+      "name": "Priya Patel",
+      "role": "Senior Platform Engineer",
+      "allowed_access_levels": [
+        "public",
+        "employee",
+        "engineering"
+      ]
+    },
+    {
+      "user_id": "jordan_hr",
+      "name": "Jordan Kim",
+      "role": "People Operations HR Partner",
+      "allowed_access_levels": [
+        "public",
+        "employee",
+        "hr-restricted"
+      ]
+    },
+    {
+      "user_id": "elena_exec",
+      "name": "Elena Vance",
+      "role": "VP of Strategy (Executive)",
+      "allowed_access_levels": [
+        "public",
+        "employee",
+        "engineering",
+        "hr-restricted",
+        "exec-only"
+      ]
+    }
+  ]
+}
