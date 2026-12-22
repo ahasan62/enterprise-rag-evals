@@ -6,7 +6,7 @@ eval:
 	$(PYTHON) -m evals
 
 test:
-	$(PYTHON) -m pytest -v
+	$(PYTHON) -m unittest discover -s tests -v
 
 inspect:
 	$(PYTHON) -m enterprise_rag inspect-corpus

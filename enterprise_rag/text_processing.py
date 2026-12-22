@@ -210,7 +210,17 @@ def normalize_token(raw_token: str) -> str:
         if len(stem) >= 3 and stem[-1] == stem[-2]:
             stem = stem[:-1]
         return stem
-    if token.endswith("s") and not token.endswith("ss") and not token.endswith("us"):
+    if token.endswith("s") and not (
+        token.endswith("ss")
+        or token.endswith("us")
+        or token.endswith("as")
+        or token.endswith("is")
+    ):
+        token = token[:-1]
+
+    # Strip trailing silent 'e' on longer words so verb forms like 'caused'
+    # and 'required' normalize to the same stem as 'cause' and 'require'.
+    if token.endswith("e") and len(token) > 4 and not token.endswith("ee"):
         return token[:-1]
 
     return token

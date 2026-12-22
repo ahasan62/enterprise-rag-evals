@@ -116,20 +116,28 @@ class ExtractiveAnswerer(Answerer):
                 warnings=warnings,
             )
 
-        # Measure combined IDF-weighted coverage across the strongest authorized hits
-        # so multi-section questions (e.g. PTO days + rollover cap) pass cleanly.
+        # Measure combined IDF-weighted coverage ONLY across hits from the same
+        # winning document (sibling sections). Never merge unrelated low-relevance
+        # documents to pass the coverage gate, because doing so lets two weak
+        # coincidental matches bypass refusal on out-of-corpus or restricted queries.
         query_terms = list(dict.fromkeys(tokenize(question, remove_stopwords=True)))
         unseen_term_idf = compute_smooth_idf(max(len(authorized_chunks_by_id), 1), 0)
-        strong_hits = _select_strong_hits(retrieved_hits)
+        strong_hits = _select_strong_hits(
+            retrieved_hits=retrieved_hits,
+            query_terms=query_terms,
+        )
 
-        combined_hit_tokens: set[str] = set()
+        top_doc_id = top_hit.chunk.doc_id
+        same_doc_tokens: set[str] = set()
         for hit in strong_hits:
+            if hit.chunk.doc_id != top_doc_id:
+                continue
             chunk_text = f"{hit.chunk.title} {hit.chunk.section} {hit.chunk.sanitized_text}"
-            combined_hit_tokens.update(tokenize(chunk_text, remove_stopwords=True))
+            same_doc_tokens.update(tokenize(chunk_text, remove_stopwords=True))
 
         combined_coverage = compute_idf_weighted_coverage(
             query_terms=query_terms,
-            matched_term_set=combined_hit_tokens,
+            matched_term_set=same_doc_tokens,
             idf_table=idf_table,
             unseen_term_idf=unseen_term_idf,
         )
@@ -231,18 +239,46 @@ class ExtractiveAnswerer(Answerer):
         )
 
 
-def _select_strong_hits(retrieved_hits: list[RetrievalHit]) -> list[RetrievalHit]:
-    """Keep the top hit plus closely-scored companion hits (up to 2 chunks)."""
+def _select_strong_hits(
+    retrieved_hits: list[RetrievalHit],
+    query_terms: list[str],
+) -> list[RetrievalHit]:
+    """Keep the top hit plus relevant sibling sections from the same document.
+
+    Why sibling sections use a lower score threshold than cross-document hits:
+    When a user asks a two-part question answered by one document (e.g. root
+    cause in Section 2 + duration in Section 1), one section often has twice
+    the BM25 score of its companion section while the companion uniquely holds
+    the second requested fact.
+    """
     if not retrieved_hits:
         return []
 
-    top_score = retrieved_hits[0].bm25_score
-    strong_hits: list[RetrievalHit] = [retrieved_hits[0]]
+    top_hit = retrieved_hits[0]
+    top_score = top_hit.bm25_score
+    top_matched_terms = set(top_hit.matched_terms)
+    query_term_set = set(query_terms)
 
-    for candidate in retrieved_hits[1:3]:
-        # Include a second hit only if it scores competitively with the top hit.
-        if candidate.bm25_score >= (0.55 * top_score):
-            strong_hits.append(candidate)
+    strong_hits: list[RetrievalHit] = [top_hit]
+
+    for candidate in retrieved_hits[1:4]:
+        same_document = candidate.chunk.doc_id == top_hit.chunk.doc_id
+        candidate_new_terms = (set(candidate.matched_terms) & query_term_set) - top_matched_terms
+
+        if same_document:
+            competitive_sibling = candidate.bm25_score >= (0.35 * top_score)
+            adds_missing_term = len(candidate_new_terms) > 0 and candidate.bm25_score >= 2.0
+            if competitive_sibling or adds_missing_term:
+                strong_hits.append(candidate)
+        else:
+            # Cross-document companions must independently be strong matches.
+            strong_cross_doc = (
+                candidate.bm25_score >= (0.75 * top_score)
+                and candidate.idf_weighted_coverage >= 0.45
+            )
+            if strong_cross_doc:
+                strong_hits.append(candidate)
+
         if len(strong_hits) >= 2:
             break
 
@@ -258,13 +294,12 @@ def _select_grounded_sentences(
 ) -> list[tuple[str, DocumentChunk]]:
     """Pick up to `max_sentences` non-redundant sentences supporting the query."""
     top_bm25 = strong_hits[0].bm25_score
-    scored_candidates: list[tuple[float, int, int, str, DocumentChunk, set[str]]] = []
+    scored_candidates: list[tuple[float, int, int, str, DocumentChunk, set[str], bool]] = []
 
     for hit_index, hit in enumerate(strong_hits):
         sentences = split_sentences(hit.chunk.sanitized_text)
-        metadata_tokens = set(
-            tokenize(f"{hit.chunk.title} {hit.chunk.section}", remove_stopwords=True)
-        )
+        section_tokens = set(tokenize(hit.chunk.section, remove_stopwords=True))
+        title_tokens = set(tokenize(hit.chunk.title, remove_stopwords=True))
         normalized_hit_score = hit.bm25_score / max(top_bm25, 1.0)
 
         for sentence_index, sentence in enumerate(sentences):
@@ -272,16 +307,24 @@ def _select_grounded_sentences(
             if not sentence_tokens:
                 continue
 
-            # Direct overlap in the sentence counts fully; heading context adds smaller weight.
+            # Direct overlap in the sentence counts fully. The chunk's section
+            # heading (e.g. "## Root Cause and Remediation" or "## Permitted
+            # Hazmat Classes") also expresses what the sentences underneath answer,
+            # so section tokens count toward covered query terms too.
             sentence_idf_score = 0.0
             covered_query_terms: set[str] = set()
+            has_direct_sentence_match = False
             for term in query_terms:
                 weight = idf_table.get(term, unseen_term_idf)
                 if term in sentence_tokens:
                     sentence_idf_score = sentence_idf_score + weight
                     covered_query_terms.add(term)
-                elif term in metadata_tokens:
-                    sentence_idf_score = sentence_idf_score + (0.25 * weight)
+                    has_direct_sentence_match = True
+                elif term in section_tokens:
+                    sentence_idf_score = sentence_idf_score + (0.55 * weight)
+                    covered_query_terms.add(term)
+                elif term in title_tokens:
+                    sentence_idf_score = sentence_idf_score + (0.20 * weight)
 
             # Mild boost for sentences with concrete numeric/factual specifics.
             fact_bonus = 0.35 if FACT_SIGNAL_REGEX.search(sentence) else 0.0
@@ -295,6 +338,7 @@ def _select_grounded_sentences(
                     sentence,
                     hit.chunk,
                     covered_query_terms,
+                    has_direct_sentence_match,
                 )
             )
 
@@ -308,8 +352,21 @@ def _select_grounded_sentences(
     covered_so_far: set[str] = set()
     best_score = scored_candidates[0][0]
     top_chunk_id = strong_hits[0].chunk.chunk_id
+    top_doc_id = strong_hits[0].chunk.doc_id
+    top_chunk_hit_score = strong_hits[0].bm25_score
+    hit_score_by_chunk_id: dict[str, float] = {
+        hit.chunk.chunk_id: hit.bm25_score for hit in strong_hits
+    }
 
-    for score, hit_index, sentence_index, sentence, chunk, terms in scored_candidates:
+    for (
+        score,
+        hit_index,
+        sentence_index,
+        sentence,
+        chunk,
+        terms,
+        has_direct_match,
+    ) in scored_candidates:
         if len(selected) >= max_sentences:
             break
         normalized_key = sentence.lower().strip()
@@ -321,8 +378,24 @@ def _select_grounded_sentences(
         same_top_chunk_followup = (
             chunk.chunk_id == top_chunk_id and score >= (0.45 * best_score)
         )
+        # Include a directly matching sentence from a companion section of the
+        # same document (e.g. "## Root Cause and Remediation" paired with
+        # "## Incident Summary") when the sibling chunk itself scored strongly.
+        sibling_hit_score = hit_score_by_chunk_id.get(chunk.chunk_id, 0.0)
+        same_doc_strong_sibling = (
+            chunk.doc_id == top_doc_id
+            and chunk.chunk_id != top_chunk_id
+            and has_direct_match
+            and sibling_hit_score >= (0.55 * top_chunk_hit_score)
+            and score >= (0.40 * best_score)
+        )
 
-        if is_first_pick or adds_new_query_term or same_top_chunk_followup:
+        if (
+            is_first_pick
+            or adds_new_query_term
+            or same_top_chunk_followup
+            or same_doc_strong_sibling
+        ):
             selected.append((hit_index, sentence_index, sentence, chunk))
             seen_sentences.add(normalized_key)
             covered_so_far.update(terms)
